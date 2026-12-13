@@ -56,7 +56,7 @@ Never include secrets or credentials. Remember the message timestamp: that is th
 Replies arrive in the thread of your message, posted by the colleague's reader bot. Each starts with `[cowork-bridge]`. Ignore thread messages posted by people.
 
 - **Status message** (edited in place as work moves on): `[cowork-bridge] status: <state>`
-- **Answer**: `[cowork-bridge] answer`, or `[cowork-bridge] answer (part i/n)`. Join the parts in order.
+- **Answer**: `[cowork-bridge] answer`, or `[cowork-bridge] answer (part i/n)`. Join the parts in order. Slack may also split a long answer into several bot messages; read every bot message after the answer header.
 
 Read the thread with the Slack read-thread tool. Between checks, wait with `sleep 60` in the shell.
 
