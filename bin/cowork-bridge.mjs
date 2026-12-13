@@ -259,7 +259,7 @@ function status() {
   console.log(`Autostart at login: ${autostartState() ? 'on' : 'off'}`)
   let r = {}
   try { r = JSON.parse(fs.readFileSync(path.join(P.state, 'requests.json'), 'utf8')).requests } catch {}
-  const open = Object.values(r).filter(x => ['processing', 'awaiting_approval'].includes(x.status)).sort((a, b) => a.created - b.created)
+  const open = Object.values(r).filter(x => x.status === 'processing').sort((a, b) => a.created - b.created)
   for (const x of open) console.log(`  ${x.id}  ${x.status.padEnd(18)} ${String(x.asker_name).padEnd(12)} ${Math.round((Date.now() - x.created) / 60000)} min  ${JSON.stringify(x.question.slice(0, 60))}`)
   console.log(`${open.length} open, ${Object.keys(r).length} total`)
 }

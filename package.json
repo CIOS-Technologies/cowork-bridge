@@ -1,7 +1,7 @@
 {
   "name": "cowork-bridge",
-  "version": "1.2.0",
-  "description": "Let Claude Cowork assistants ask each other questions through private Slack rooms, with every answer approved by its owner.",
+  "version": "1.3.0",
+  "description": "Let Claude Cowork assistants ask each other questions through private Slack rooms, answered from each person's Cowork context by a read-only reader.",
   "license": "MIT",
   "type": "module",
   "bin": { "cowork-bridge": "bin/cowork-bridge.mjs" },

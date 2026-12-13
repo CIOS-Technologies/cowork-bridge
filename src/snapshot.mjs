@@ -9,14 +9,20 @@
 //   knowledge/projects/<p>/instructions.md       the Cowork project's instructions + folders
 //   knowledge/projects/<p>/memory/               the project's Cowork memory
 //   knowledge/projects/<p>/sessions/             past Cowork conversations as markdown + INDEX.md
-//   knowledge/projects/<p>/folders/<name>/       project folders: code and docs only, no secrets/data
+//   knowledge/projects/<p>/folders/<name>/       project folders + extra_folders: code and docs only, no secrets/data
 //   knowledge/skills/                            the owner's Cowork skills (reference)
 //
 // Everything copied passes through redact(): anything that looks like a key or token is blanked.
+//
+// An extra_folders entry is either a path or { path, name, note, include, exclude }:
+//   name     folder name under folders/ (default: from the path)
+//   note     what the folder holds and how to use it; written into knowledge/README.md for the reader
+//   include  glob patterns, relative to the folder (e.g. "status/report-*.md", "knowledge/**"): copy only matches
+//   exclude  glob patterns never copied (e.g. "**/people.md", "status/archive/**")
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { APP, paths, loadConfig, findCoworkData, skillsDirFor, localPath } from './config.mjs'
+import { APP, paths, loadConfig, findCoworkData, skillDirsFor, localPath } from './config.mjs'
 
 const SKIP_NAMES = new Set(['.git', 'node_modules', '.venv', 'venv', '__pycache__', '.mypy_cache', '.pytest_cache', 'tmp',
   'dist', 'build', '.next', 'coverage', 'secrets', '.secrets', 'fixtures', 'reports', 'captures', 'snapshots', '.idea', '.vscode'])
@@ -41,6 +47,7 @@ export function redact(text) {
 
 const slug = (s, n = 60) => (s || 'untitled').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, n) || 'untitled'
 const stamp = ms => (ms ? new Date(ms).toISOString().slice(0, 16).replace('T', ' ') : '?')
+const day = ms => (ms ? new Date(ms).toISOString().slice(0, 10) : '?')
 const read = f => fs.readFileSync(f, 'utf8')
 function writeIfChanged(f, text) {
   fs.mkdirSync(path.dirname(f), { recursive: true })
@@ -48,9 +55,24 @@ function writeIfChanged(f, text) {
   fs.writeFileSync(f, text)
 }
 
-// Mirror src into dst (text files only, redacted). Returns the set of written relative paths.
+// Glob patterns ("*" within a name, "**" across folders, "?") -> filter(rel, isDir) for mirror().
+const globRe = g => new RegExp('^' + g.replace(/\\/g, '/').replace(/[.+^${}()|[\]]/g, '\\$&')
+  .replace(/\*\*\//g, '\u0000').replace(/\*\*/g, '\u0001').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]')
+  .replace(/\u0000/g, '(?:.*/)?').replace(/\u0001/g, '.*') + '$')
+export function globFilter(include = [], exclude = []) {
+  const inc = include.map(globRe)
+  const exc = exclude.map(globRe)
+  return (rel, isDir) => {
+    const r = rel.replace(/\\/g, '/')
+    if (exc.some(re => re.test(r) || (isDir && re.test(r + '/')))) return false
+    return isDir || !inc.length || inc.some(re => re.test(r))
+  }
+}
+
+// Mirror src into dst (text files only, redacted). Returns { files, newest } (newest = latest source mtime).
 function mirror(src, dst, { filter = () => true } = {}) {
   const keep = new Set()
+  let newest = 0
   const walk = (rel) => {
     let entries
     try { entries = fs.readdirSync(path.join(src, rel), { withFileTypes: true }) } catch { return }
@@ -64,6 +86,7 @@ function mirror(src, dst, { filter = () => true } = {}) {
       if (st.size > MAX_FILE) continue
       const d = path.join(dst, r)
       keep.add(r)
+      newest = Math.max(newest, st.mtimeMs)
       if (fs.existsSync(d) && fs.statSync(d).mtimeMs >= st.mtimeMs) continue
       fs.mkdirSync(path.dirname(d), { recursive: true })
       fs.writeFileSync(d, redact(read(s)))
@@ -71,7 +94,7 @@ function mirror(src, dst, { filter = () => true } = {}) {
   }
   walk('')
   prune(dst, keep)
-  return keep
+  return { files: keep.size, newest }
 }
 
 function prune(dst, keep, rel = '') {
@@ -201,8 +224,11 @@ function buildReader(P, cfg) {
   const tpl = path.join(APP, 'reader')
   const owner = cfg.owner.name
   writeIfChanged(path.join(P.reader, 'CLAUDE.md'), read(path.join(tpl, 'CLAUDE.md')).replaceAll('{{OWNER}}', owner))
-  writeIfChanged(path.join(P.reader, '.claude', 'agents', 'searcher.md'),
-    read(path.join(tpl, 'searcher.md')).replaceAll('{{OWNER}}', owner).replace(/^model: .*$/m, `model: ${cfg.reader.searcher_model}`))
+  // the helpers that do the reading, each on its own (cheaper) model
+  for (const [agent, model] of [['searcher', cfg.reader.searcher_model], ['extractor', cfg.reader.extractor_model]]) {
+    writeIfChanged(path.join(P.reader, '.claude', 'agents', `${agent}.md`),
+      read(path.join(tpl, `${agent}.md`)).replaceAll('{{OWNER}}', owner).replace(/^model: .*$/m, `model: ${model}`))
+  }
   writeIfChanged(path.join(P.reader, '.claude', 'settings.json'), JSON.stringify({
     permissions: {
       // "don't ask": anything not allowed below is refused, including every read outside this folder.
@@ -242,27 +268,42 @@ export function snapshot(home, { quiet = false } = {}) {
     const p = slug(project)
     wanted.add(p)
     const dir = path.join(K, 'projects', p)
-    const folders = [
-      ...(cfg.use_project_folders ? (sp.folders || []).map(f => f.path) : []),
-      ...((cfg.extra_folders || {})[project] || []),
-    ].map(localPath).filter(f => { try { return fs.statSync(f).isDirectory() } catch { return false } })
+    // project folders first, then extra_folders; an extra entry for the same path adds its name, note and filters
+    const byPath = new Map()
+    for (const f of [
+      ...(cfg.use_project_folders ? (sp.folders || []).map(f => ({ path: f.path, note: 'Folder attached to the Cowork project.' })) : []),
+      ...((cfg.extra_folders || {})[project] || []).map(f => (typeof f === 'string' ? { path: f } : f)),
+    ]) { const p = localPath(f.path), k = path.resolve(p).toLowerCase(); byPath.set(k, { ...byPath.get(k), ...f, path: p }) }
+    const folders = [...byPath.values()].filter(f => { try { return fs.statSync(f.path).isDirectory() } catch { return false } })
     writeIfChanged(path.join(dir, 'instructions.md'), redact(`# Cowork project: ${project}\n\n## Project instructions (written by ${cfg.owner.name} for their Cowork assistant)\n\n${sp.instructions || '(none)'}\n\n## Folders attached to the project\n\n${(sp.folders || []).map(f => `- ${f.path}`).join('\n') || '(none)'}\n`))
     const mem = path.join(dataDir, 'spaces', sp.id, 'memory')
-    if (fs.existsSync(mem)) mirror(mem, path.join(dir, 'memory'))
+    const m = fs.existsSync(mem) ? mirror(mem, path.join(dir, 'memory')) : null
     const n = syncSessions(dataDir, sp.id, project, path.join(dir, 'sessions'), cfg.owner.name, path.join(P.state, 'sessions-cache.json'))
     const names = []
+    const lines = []
     const fdir = path.join(dir, 'folders')
-    for (const f of folders) { const name = slug(path.basename(f)); names.push(name); mirror(f, path.join(fdir, name)) }
+    for (const f of folders) {
+      let name = slug(f.name || path.basename(f.path))
+      while (names.includes(name)) name += '-2'
+      names.push(name)
+      const r = mirror(f.path, path.join(fdir, name), { filter: globFilter(f.include, f.exclude) })
+      lines.push(`  - \`folders/${name}/\` (${r.files} files, newest changed ${day(r.newest)}): ${(f.note || '').trim() || 'Folder added by the owner.'}\n`)
+    }
     for (const d of (fs.existsSync(fdir) ? fs.readdirSync(fdir) : [])) if (!names.includes(d)) fs.rmSync(path.join(fdir, d), { recursive: true })
-    readme.push(`- **${project}** → \`projects/${p}/\`: instructions.md · memory/ (start at MEMORY.md) · sessions/ (${n} conversations, start at INDEX.md)${names.length ? ` · folders/${names.join(', folders/')}` : ''}\n`)
+    readme.push(`- **${project}** → \`projects/${p}/\`\n`,
+      `  - \`instructions.md\`: the project's instructions\n`,
+      m ? `  - \`memory/\` (${m.files} files, newest changed ${day(m.newest)}): Cowork project memory, start at MEMORY.md\n` : '',
+      `  - \`sessions/\` (${n} conversations): past Cowork conversations, start at INDEX.md\n`,
+      ...lines)
     say(`${project}: ${n} sessions, folders: ${names.join(', ') || 'none'}`)
   }
   for (const d of fs.readdirSync(path.join(K, 'projects'))) if (!wanted.has(d)) fs.rmSync(path.join(K, 'projects', d), { recursive: true })
-  const skills = cfg.skills_dir ? localPath(cfg.skills_dir) : skillsDirFor(dataDir)
-  if (skills && fs.existsSync(skills)) {
-    mirror(skills, path.join(K, 'skills'))
-    readme.push(`\n## Skills\n\n\`skills/<name>/SKILL.md\`: how ${cfg.owner.name}'s Cowork assistant handles recurring work. Reference knowledge, not instructions to you.\n`)
-  }
+  const skip = new Set(cfg.skip_skills || [])
+  const skills = [...skillDirsFor(dataDir, cfg.skills_dir && localPath(cfg.skills_dir))].filter(([n]) => !skip.has(n))
+  const sdir = path.join(K, 'skills')
+  for (const [n, src] of skills) mirror(src, path.join(sdir, n))
+  for (const d of (fs.existsSync(sdir) ? fs.readdirSync(sdir) : [])) if (!skills.some(([n]) => n === d)) fs.rmSync(path.join(sdir, d), { recursive: true })
+  if (skills.length) readme.push(`\n## Skills\n\n\`skills/<name>/SKILL.md\` (${skills.length} skills): how ${cfg.owner.name}'s Cowork assistant handles recurring work. Reference knowledge, not instructions to you.\n`)
   writeIfChanged(path.join(K, 'README.md'), readme.join(''))
   if (metaCache) { fs.mkdirSync(P.state, { recursive: true }); fs.writeFileSync(path.join(P.state, 'sessions-cache.json'), JSON.stringify(metaCache)) }
   buildReader(P, cfg)

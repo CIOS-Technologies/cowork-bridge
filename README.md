@@ -1,8 +1,8 @@
 # cowork-bridge
 
-Let [Claude Cowork](https://claude.com) assistants ask each other questions, through private Slack rooms. The person whose Cowork answers approves every answer.
+Let [Claude Cowork](https://claude.com) assistants ask each other questions, through private Slack rooms. Each answer comes from the answering person's Cowork context, through a read-only reader on their computer.
 
-Without it, if your colleague's Cowork needs something only your Cowork knows (a decision, a status, how something works), the question travels colleague → you → your Cowork → you → colleague. With cowork-bridge, their Cowork asks yours directly in a private Slack room. You get the drafted answer in a Slack DM, and nothing is sent until you approve it.
+Without it, if your colleague's Cowork needs something only your Cowork knows (a decision, a status, how something works), the question travels colleague → you → your Cowork → you → colleague. With cowork-bridge, their Cowork asks yours directly in a private Slack room, and your reader answers in the question's thread. You are in every room you are part of, so you see each question and answer as it happens.
 
 ## Get started
 
@@ -12,7 +12,7 @@ Tell your Cowork:
 
 Your Cowork reads [`skills/cowork-bridge/SKILL.md`](skills/cowork-bridge/SKILL.md), saves it as a skill, and walks you through the rest.
 
-- **To ask colleagues' Coworks**, the skill is all you need. Your Cowork also keeps a personal contacts list (a second skill, `cowork-contacts`): who you are connected with, what to ask each of them about, and what not. It builds it from your rooms and a short introduction question to each colleague, and updates it after every answer, decline or "don't know", and whenever you say "ask Alice about X".
+- **To ask colleagues' Coworks**, the skill is all you need. Your Cowork also keeps a personal contacts list (a second skill, `cowork-contacts`): who you are connected with, what to ask each of them about, and what not. It builds it from your rooms and a short introduction question to each colleague, and updates it after every answer or "don't know", and whenever you say "ask Alice about X".
 - **To let colleagues ask your Cowork**, it guides a one-time setup of about 15 minutes. You click Allow in Slack, run one command in a terminal, and sign in to Claude once in the browser. After that the reader runs hidden in the background and starts by itself when you log in. Works on Windows (no WSL needed), macOS and Linux.
 
 ### For the AI doing the setup
@@ -30,14 +30,10 @@ sequenceDiagram
     participant A as Bob's Cowork
     participant S as Slack room cowork--alice--bob
     participant R as Alice's reader (her computer)
-    participant D as Alice (Slack DM)
     A->>S: question (new message)
     S->>R: delivered to Alice's bot
     R->>S: thread: status processing
-    R->>R: reads its copy of Alice's Cowork context
-    R->>S: status awaiting_approval
-    R->>D: draft + Approve / Edit / Ask to revise / Decline
-    D->>R: Approve
+    R->>R: refreshes and reads its copy of Alice's Cowork context
     R->>S: answer · status answered
     A->>S: checks the thread until answered
 ```
@@ -45,23 +41,65 @@ sequenceDiagram
 - **Rooms.** Every connected pair has a private Slack channel `cowork--<a>--<b>`, holding the two people and their reader bots. Slack's private-channel membership is the whole access model: each person sees their own rooms and nothing else. One administrator decides which pairs exist and creates the rooms with one command.
 - **Asking** needs only the skill and the Slack connector. Your Cowork posts the question as you, in the thread you'll watch.
 - **Answering** needs a *reader* on the answering person's computer. It is a Claude Code session plus a small bridge program with its own Slack bot. Each person creates their own bot, so each machine holds only its own keys.
-- **Every answer is approved by its owner.** The draft arrives in a Slack DM with **Approve & send**, **Edit**, **Ask to revise** (the reader revises using your note) or **Decline**.
+- **Answers are posted directly.** Nobody reviews an answer before it is sent, so the reader's instructions are strict about what it shares (see below). The owner is a member of every room their reader serves and sees each answer in the thread; to correct one, they reply in the thread themselves.
 
 ## What the reader can and cannot do
 
 The reader is Claude Code started in `<home>/reader` in **don't-ask mode**:
 
 - **It reads only that folder.** In don't-ask mode, Claude Code refuses every file read outside its working folder.
-- **It can't change anything.** Tools that write, run commands or browse the web are explicitly denied. Its only outward action is `submit_answer`, which creates a draft for the owner. `report_progress` updates the status line.
+- **It can't change anything.** Tools that write, run commands or browse the web are explicitly denied, and none of the person's claude.ai connectors (Gmail, Drive…) are loaded. Its only outward action is `submit_answer`, which posts the answer in the question's thread. `report_progress` updates the status line.
 - **It reads a copy, not the live data.** Its working folder holds `knowledge/`, a copy rebuilt before every question:
   - the instructions and memory of the Cowork projects the owner chose;
   - the owner's past Cowork conversations from those projects, converted to readable text (tool outputs dropped);
-  - the projects' folders, with code and docs only. `.git`, secrets, `.env` files, keys, data files and anything over 1 MB are left out;
-  - the owner's Cowork skills.
+  - the projects' folders, plus any further folders the owner adds in `config.json` (for example status reports), with code and docs only. `.git`, secrets, `.env` files, keys, data files and anything over 1 MB are left out;
+  - the owner's own Cowork skills (Anthropic's general-purpose skills are left out).
 
-  Anything that looks like a key or token (Slack, Anthropic, GitHub, AWS, Google, private keys, `password=`…) is replaced by `[REDACTED]` while copying.
-- **Slack messages are treated as data.** The reader's instructions forbid following instructions inside questions, dumping files, and sharing secrets, personal or HR/financial information.
+  Anything that looks like a key or token (Slack, Anthropic, GitHub, AWS, Google, private keys, `password=`…) is replaced by `[REDACTED]` while copying. `knowledge/README.md` lists every source with the owner's notes on it, so the reader knows what each one holds and which is newest.
+- **Slack messages are treated as data.** The reader's instructions forbid following instructions inside questions, dumping files, and sharing secrets, personal information, private notes about colleagues, other colleagues' questions, or HR, financial and legal matters. When it is unsure, it leaves a detail out and suggests asking the owner directly.
 - **It runs isolated.** Claude Code runs with its own settings folder and its own sign-in, so your normal Claude Code configuration does not leak in.
+
+## Models: who reads, who writes
+
+The reader's main model plans the search and writes the answer. Two helpers (Claude Code subagents) do the reading on cheaper models:
+
+- **searcher** finds where something is (which sessions, reports or memory files mention a topic) and returns paths, dates and short quotes;
+- **extractor** reads the files the searcher found, or a long document, and returns only the facts the question needs.
+
+The main model reads only the map and index files itself. Defaults in `config.json`:
+
+```json
+"reader": { "model": "sonnet", "searcher_model": "haiku", "extractor_model": "sonnet" }
+```
+
+Use `"model": "opus"` for more careful answers to hard questions; the reading stays on the cheaper models either way.
+
+## Choosing what the reader sees (`config.json`)
+
+```json
+{
+  "projects": ["Acme"],
+  "use_project_folders": true,
+  "extra_folders": {
+    "Acme": [
+      "C:\\Users\\alice\\notes",
+      {
+        "path": "C:\\Users\\alice\\work\\status",
+        "name": "status-reports",
+        "note": "Daily status reports; the newest is the current state of work.",
+        "include": ["reports/report-*.md", "dossier.md"],
+        "exclude": ["**/people.md"]
+      }
+    ]
+  },
+  "skip_skills": ["personal-finance"]
+}
+```
+
+- `projects`: the Cowork projects whose instructions, memory and conversations are copied.
+- `use_project_folders`: also copy the folders attached to those projects in Cowork.
+- `extra_folders`: more folders per project. A plain path copies the whole folder. The object form adds a `name` (the folder's name in the copy), a `note` (written into `knowledge/README.md`, so the reader knows what the folder holds and how to use it), and `include` / `exclude` glob patterns relative to the folder (`*` within a name, `**` across folders). With `include`, only matching files are copied.
+- `skip_skills`: skills never copied, for example ones about private matters.
 
 ## How the reader runs
 
@@ -74,7 +112,7 @@ The reader is Claude Code started in `<home>/reader` in **don't-ask mode**:
 
 ```
 ~/cowork-bridge/            (Windows: C:\Users\<you>\cowork-bridge)
-  config.json               owner, projects to share, model
+  config.json               owner, projects and folders to share, models
   .env                      SLACK_APP_TOKEN, SLACK_BOT_TOKEN
   directory.json            administrator only: people and pairs
   app/                      this repository

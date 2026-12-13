@@ -57,7 +57,7 @@ export async function rooms(home, { apply = false, only = [] } = {}) {
       const ch = (await web.conversations.create({ name: room.name, is_private: true })).channel
       const invite = want.filter(u => u !== me)
       if (invite.length) await web.conversations.invite({ channel: ch.id, users: invite.join(',') })
-      await web.chat.postMessage({ channel: ch.id, text: `This is the private Cowork room for ${room.people.join(' and ')}. Each person's Cowork can ask the other's reader here: post a question as a new message and the answer arrives in its thread after the owner approves it. Only the people in this room can read it.` })
+      await web.chat.postMessage({ channel: ch.id, text: `This is the private Cowork room for ${room.people.join(' and ')}. Each person's Cowork can ask the other's reader here: post a question as a new message and the answer arrives in its thread. Only the people in this room can read it.` })
       if (!adminIn) await web.conversations.leave({ channel: ch.id })
       state[room.name] = { id: ch.id, people: room.people, bots: room.people.map(n => dir.people[n].bot).filter(Boolean), created: new Date().toISOString() }
       fs.mkdirSync(P.state, { recursive: true })

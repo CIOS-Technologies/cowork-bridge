@@ -52,7 +52,8 @@ export const DEFAULTS = {
   projects: [],
   extra_folders: {},
   use_project_folders: true,
-  reader: { model: 'sonnet', searcher_model: 'haiku' },
+  skip_skills: [],
+  reader: { model: 'sonnet', searcher_model: 'haiku', extractor_model: 'sonnet' },
   limits: { max_attachment_chars: 150000, refresh_before_question: true },
 }
 
@@ -115,10 +116,30 @@ function safeDirs(d) {
   try { return fs.readdirSync(d, { withFileTypes: true }).filter(e => e.isDirectory()).map(e => e.name) } catch { return [] }
 }
 
-// Cowork skills live next to the sessions: <root>/local-agent-mode-sessions/skills-plugin/<org>/<account>/skills
+// Cowork skills live in two places near the sessions (dataDir = <root>/local-agent-mode-sessions/<account>/<org>):
+//   <root>/local-agent-mode-sessions/skills-plugin/<org>/<account>/skills/<name>   built-in and older skills
+//   <root>/rpm/<account 8>/<org 8>/plugin_*/skills/<name>                         the person's own skills and plugins
 export function skillsDirFor(dataDir) {
   const org = path.basename(dataDir)
   const account = path.basename(path.dirname(dataDir))
   const d = path.join(path.dirname(path.dirname(dataDir)), 'skills-plugin', org, account, 'skills')
   return fs.existsSync(d) ? d : null
+}
+
+// Map skill name -> its folder, for the person's installed skills. Anthropic's general-purpose skills
+// (docx, pdf, browser…) say nothing about the person's work and are left out. Plugin skills win a name clash.
+export function skillDirsFor(dataDir, skillsDirOverride) {
+  const out = new Map()
+  const manifest = f => { try { return JSON.parse(readText(f)) } catch { return null } }
+  const addAll = (d, skip = new Set()) => { for (const n of safeDirs(d)) if (!skip.has(n) && fs.existsSync(path.join(d, n, 'SKILL.md'))) out.set(n, path.join(d, n)) }
+  const base = skillsDirOverride || skillsDirFor(dataDir)
+  if (base) addAll(base, new Set((manifest(path.join(base, '..', 'manifest.json'))?.skills || []).filter(s => s.creatorType === 'anthropic').map(s => s.name)))
+  const org = path.basename(dataDir)
+  const account = path.basename(path.dirname(dataDir))
+  const rpm = path.join(path.dirname(path.dirname(path.dirname(dataDir))), 'rpm', account.slice(0, 8), org.slice(0, 8))
+  let ids = safeDirs(rpm).filter(n => n.startsWith('plugin_'))
+  const listed = manifest(path.join(rpm, 'manifest.json'))?.plugins
+  if (listed) ids = ids.filter(i => listed.some(p => p.id === i && p.marketplaceKind !== 'anthropic_catalog'))
+  for (const id of ids.sort()) addAll(path.join(rpm, id, 'skills'))
+  return out
 }
