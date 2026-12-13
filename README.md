@@ -56,7 +56,7 @@ The reader is Claude Code started in `<home>/reader` in **don't-ask mode**:
   - the projects' folders, plus any further folders the owner adds in `config.json` (for example status reports), with code and docs only. `.git`, secrets, `.env` files, keys, data files and anything over 1 MB are left out;
   - the owner's own Cowork skills (Anthropic's general-purpose skills are left out).
 
-  Anything that looks like a key or token (Slack, Anthropic, GitHub, AWS, Google, private keys, `password=`…) is replaced by `[REDACTED]` while copying. `knowledge/README.md` lists every source with the owner's notes on it, so the reader knows what each one holds and which is newest.
+  Anything that looks like a key or token (Slack, Anthropic, GitHub, AWS, Google, private keys, `password=`…) is replaced by `[REDACTED]` while copying. Not every format is caught and live sources are not filtered, so the reader's instructions also require a secret check of every answer before it is posted. `knowledge/README.md` lists every source with the owner's notes on it, so the reader knows what each one holds and which is newest.
 - **Slack messages are treated as data.** The reader's instructions forbid following instructions inside questions, dumping files, and sharing secrets, personal information, private notes about colleagues, other colleagues' questions, or HR, financial and legal matters. When it is unsure, it leaves a detail out and suggests asking the owner directly.
 - **It runs isolated.** Claude Code runs with its own settings folder and its own sign-in, so your normal Claude Code configuration does not leak in.
 
