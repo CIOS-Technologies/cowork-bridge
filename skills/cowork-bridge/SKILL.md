@@ -161,6 +161,8 @@ Find the user's Slack member ID (starts with `U`). With the Slack connector: sea
 | `cowork_data_dir` | Leave `""`: the app finds it. Fill it in only if the checks say "Cowork data not found": the folder that contains `spaces.json`, ending in `local-agent-mode-sessions/<id>/<id>`. |
 | `extra_folders` | Optional. More folders per project: `{ "Project A": ["C:\\path\\to\\repo"] }`. An entry can also be `{ "path": "…", "name": "status-reports", "note": "what is in it and where to start", "include": ["status/report-*.md"], "exclude": ["archive/**"] }`: the note is shown to the reader next to the folder, and `include`/`exclude` limit which files are copied. On Windows, folders inside WSL work as `\\\\wsl.localhost\\<distro>\\home\\…`. |
 | `use_project_folders` | Optional, default `true`. `false` leaves out the projects' attached folders. |
+| `use_project_memory` | Optional, default `true`. `false` leaves out the projects' Cowork memory, for example when an up-to-date copy of the memory kept elsewhere is added under `extra_folders`. |
+| `reader.mcp_servers` | Optional. Live sources the reader queries directly, read-only, for example Jira: `{ "atlassian": { "type": "http", "url": "https://mcp.atlassian.com/v2/mcp", "read_tools": ["getAccessibleAtlassianResources", "getJiraIssue", "searchJiraIssuesUsingJql", "listJiraIssueComments"], "note": "what it holds and when to use it" } }`. Only the tools in `read_tools` are allowed; names that look like changes are never allowed. After adding one, **USER** runs `connect <name>` once (browser sign-in), then the reader is restarted. |
 | `skip_skills` | Optional. Names of the user's own skills the reader should not see, for example `["receipt-collection"]`. Anthropic's built-in skills are never included. |
 
 Plain UTF-8 JSON. A byte-order mark (Notepad, PowerShell) is fine.
@@ -293,6 +295,7 @@ Commands run on the user's computer, in a terminal: `node <folder>/app/bin/cowor
 | `start` | Starts the reader hidden in the background (refreshes its copy first). Waits until it is ready and connected to Slack |
 | `stop` | Stops the reader |
 | `login` | Claude sign-in for the reader (needs the user: browser, maybe a code, a terminal they can type into). `login --again` signs in even if the old sign-in still looks valid |
+| `connect <name>` | Signs the reader in to a live source from `reader.mcp_servers`, for example `connect atlassian` (needs the user: browser sign-in and approval). Then `stop` and `start`. Run it again when answers say the source could not be reached |
 | `doctor` | Checks the setup and says what to fix |
 | `autostart on` / `autostart off` | Start the reader when the user logs in (Windows: Startup-folder shortcut; macOS: login item) |
 

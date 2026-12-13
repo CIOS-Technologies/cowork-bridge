@@ -139,7 +139,7 @@ function resync() {
 
 // ---------- MCP channel ----------
 const mcp = new Server(
-  { name: 'cowork-bridge', version: '1.3.0' },
+  { name: 'cowork-bridge', version: '1.4.0' },
   {
     capabilities: { experimental: { 'claude/channel': {} }, tools: {} },
     instructions: [

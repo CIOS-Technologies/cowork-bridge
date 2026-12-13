@@ -3,6 +3,8 @@
 //
 //   doctor          check config, Slack tokens, Cowork data, Claude Code and its sign-in; say what is missing
 //   login           one-time sign-in of the reader's own Claude Code (opens the browser)
+//   connect <name>  sign the reader in to a live source from reader.mcp_servers, e.g. Jira (opens the browser)
+//                   --no-browser: print the sign-in link instead of opening it
 //   snapshot        rebuild the reader's read-only copy now
 //   start           refresh the copy and start the reader in the background (no window to keep open)
 //                   --no-wait: return at once instead of waiting until the reader is ready
@@ -136,6 +138,24 @@ function login() {
   spawnSync(bin, ['auth', 'login'], { env: readerEnv(HOME), stdio: 'inherit' })
   if (signedIn(HOME)) console.log('\n✓ Signed in.')
   else { console.log('\n✗ Not signed in. Run login again.'); process.exit(2) }
+}
+
+// Sign the reader in to one live source (an MCP server under reader.mcp_servers in config.json).
+// The sign-in is kept in the reader's own Claude Code settings, separate from the person's.
+async function connect() {
+  const cfg = loadConfig(HOME)
+  const names = Object.keys(cfg.reader.mcp_servers || {})
+  const name = rest.find(a => !a.startsWith('--'))
+  if (!name || !names.includes(name)) { console.log(`Name a live source from reader.mcp_servers in config.json: ${names.join(', ') || '(none configured)'}`); process.exit(1) }
+  const bin = claudeBin()
+  if (!bin) { console.log('Claude Code is not installed. Run the installer again.'); process.exit(1) }
+  await snapshotCmd() // writes the reader's server list, which the sign-in looks the name up in
+  seedClaudeConfig(HOME)
+  console.log(`\nSign the reader in to "${name}". A browser page opens: sign in with your own account and approve access.`)
+  console.log('The reader can use only the read tools listed in config.json, whatever the page asks to allow.\n')
+  const r = spawnSync(bin, ['mcp', 'login', name, ...(rest.includes('--no-browser') ? ['--no-browser'] : [])], { cwd: P.reader, env: readerEnv(HOME), stdio: 'inherit' })
+  if (r.status !== 0) { console.log(`\n✗ Not connected. Run connect ${name} again.`); process.exit(1) }
+  console.log(`\n✓ Connected. Restart the reader so it uses it: ${cliLine('stop')}  then  ${cliLine('start')}`)
 }
 
 async function snapshotCmd() {
@@ -314,7 +334,7 @@ async function roomsCmd() {
   await rooms(HOME, { apply: rest.includes('--apply'), only })
 }
 
-const cmds = { doctor, login, snapshot: snapshotCmd, start, stop: () => stop(), status, autostart, rooms: roomsCmd }
+const cmds = { doctor, login, connect, snapshot: snapshotCmd, start, stop: () => stop(), status, autostart, rooms: roomsCmd }
 if (!cmds[cmd]) {
   console.log(fs.readFileSync(new URL(import.meta.url), 'utf8').split('\n').filter(l => l.startsWith('//')).map(l => l.slice(3)).join('\n'))
   process.exit(cmd === 'help' ? 0 : 1)

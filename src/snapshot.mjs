@@ -7,12 +7,17 @@
 //
 //   knowledge/README.md                          map of what is here
 //   knowledge/projects/<p>/instructions.md       the Cowork project's instructions + folders
-//   knowledge/projects/<p>/memory/               the project's Cowork memory
+//   knowledge/projects/<p>/memory/               the project's Cowork memory (left out with use_project_memory: false)
 //   knowledge/projects/<p>/sessions/             past Cowork conversations as markdown + INDEX.md
 //   knowledge/projects/<p>/folders/<name>/       project folders + extra_folders: code and docs only, no secrets/data
 //   knowledge/skills/                            the owner's Cowork skills (reference)
 //
 // Everything copied passes through redact(): anything that looks like a key or token is blanked.
+//
+// Live sources (reader.mcp_servers) are MCP servers the reader queries directly, for example Jira:
+//   "atlassian": { "type": "http", "url": "…", "read_tools": ["getJiraIssue", …], "note": "…" }
+// Only the tools listed in read_tools are allowed (to the reader and its helpers); every other tool the
+// server offers is refused, and names that look like writing (create…, edit…, update…) are never allowed.
 //
 // An extra_folders entry is either a path or { path, name, note, include, exclude }:
 //   name     folder name under folders/ (default: from the path)
@@ -220,21 +225,37 @@ function ancestors(dir) {
   return out
 }
 
+// A tool whose name starts like a change (createJiraIssue, editJiraIssue, executeWrite…) is never allowed,
+// even if it is listed in read_tools by mistake.
+const WRITE_LIKE = /^(create|edit|update|transition|add|delete|remove|manage|set|move|copy|archive|unarchive|restore|convert|upload|publish|share|revoke|approve|decide|enable|disable|complete|reopen|star|unstar|watch|unwatch|execute|submit|send|post|put|patch|write)|write|destructive/i
+
+export function liveSources(cfg) {
+  return Object.entries(cfg.reader.mcp_servers || {}).map(([name, s]) => {
+    if (!/^[A-Za-z0-9_-]+$/.test(name) || name === 'cowork-bridge') throw new Error(`reader.mcp_servers: "${name}" is not a usable name (letters, digits, - and _ only; not cowork-bridge)`)
+    const { read_tools = [], note = '', ...server } = s
+    const tools = read_tools.filter(t => !WRITE_LIKE.test(t))
+    return { name, server, note, tools, full: tools.map(t => `mcp__${name}__${t}`), refused: read_tools.filter(t => WRITE_LIKE.test(t)) }
+  })
+}
+
 function buildReader(P, cfg) {
   const tpl = path.join(APP, 'reader')
   const owner = cfg.owner.name
+  const live = liveSources(cfg)
+  const liveTools = live.flatMap(l => l.full)
   writeIfChanged(path.join(P.reader, 'CLAUDE.md'), read(path.join(tpl, 'CLAUDE.md')).replaceAll('{{OWNER}}', owner))
-  // the helpers that do the reading, each on its own (cheaper) model
+  // the helpers that do the reading, each on its own (cheaper) model; they may also query the live sources
   for (const [agent, model] of [['searcher', cfg.reader.searcher_model], ['extractor', cfg.reader.extractor_model]]) {
     writeIfChanged(path.join(P.reader, '.claude', 'agents', `${agent}.md`),
-      read(path.join(tpl, `${agent}.md`)).replaceAll('{{OWNER}}', owner).replace(/^model: .*$/m, `model: ${model}`))
+      read(path.join(tpl, `${agent}.md`)).replaceAll('{{OWNER}}', owner).replace(/^model: .*$/m, `model: ${model}`)
+        .replace(/^tools: .*$/m, t => [t, ...liveTools].join(', ')))
   }
   writeIfChanged(path.join(P.reader, '.claude', 'settings.json'), JSON.stringify({
     permissions: {
       // "don't ask": anything not allowed below is refused, including every read outside this folder.
       // Never add a bare Read/Grep/Glob rule here: it would allow reading anywhere on the computer.
       defaultMode: 'dontAsk',
-      allow: ['Agent', 'Task', 'mcp__cowork-bridge__submit_answer', 'mcp__cowork-bridge__report_progress', ...(cfg.reader.extra_allowed_tools || [])],
+      allow: ['Agent', 'Task', 'mcp__cowork-bridge__submit_answer', 'mcp__cowork-bridge__report_progress', ...liveTools, ...(cfg.reader.extra_allowed_tools || [])],
       deny: ['Bash', 'Write', 'Edit', 'NotebookEdit', 'WebFetch', 'WebSearch'],
     },
     enableAllProjectMcpServers: true,
@@ -245,7 +266,10 @@ function buildReader(P, cfg) {
     includeCoAuthoredBy: false,
   }, null, 2) + '\n')
   writeIfChanged(path.join(P.reader, '.mcp.json'), JSON.stringify({
-    mcpServers: { 'cowork-bridge': { command: process.execPath, args: [path.join(APP, 'src', 'bridge.mjs')], env: { COWORK_BRIDGE_HOME: P.home } } },
+    mcpServers: {
+      'cowork-bridge': { command: process.execPath, args: [path.join(APP, 'src', 'bridge.mjs')], env: { COWORK_BRIDGE_HOME: P.home } },
+      ...Object.fromEntries(live.map(l => [l.name, l.server])),
+    },
   }, null, 2) + '\n')
 }
 
@@ -277,7 +301,8 @@ export function snapshot(home, { quiet = false } = {}) {
     const folders = [...byPath.values()].filter(f => { try { return fs.statSync(f.path).isDirectory() } catch { return false } })
     writeIfChanged(path.join(dir, 'instructions.md'), redact(`# Cowork project: ${project}\n\n## Project instructions (written by ${cfg.owner.name} for their Cowork assistant)\n\n${sp.instructions || '(none)'}\n\n## Folders attached to the project\n\n${(sp.folders || []).map(f => `- ${f.path}`).join('\n') || '(none)'}\n`))
     const mem = path.join(dataDir, 'spaces', sp.id, 'memory')
-    const m = fs.existsSync(mem) ? mirror(mem, path.join(dir, 'memory')) : null
+    const m = cfg.use_project_memory !== false && fs.existsSync(mem) ? mirror(mem, path.join(dir, 'memory')) : null
+    if (!m) fs.rmSync(path.join(dir, 'memory'), { recursive: true, force: true })
     const n = syncSessions(dataDir, sp.id, project, path.join(dir, 'sessions'), cfg.owner.name, path.join(P.state, 'sessions-cache.json'))
     const names = []
     const lines = []
@@ -304,8 +329,15 @@ export function snapshot(home, { quiet = false } = {}) {
   for (const [n, src] of skills) mirror(src, path.join(sdir, n))
   for (const d of (fs.existsSync(sdir) ? fs.readdirSync(sdir) : [])) if (!skills.some(([n]) => n === d)) fs.rmSync(path.join(sdir, d), { recursive: true })
   if (skills.length) readme.push(`\n## Skills\n\n\`skills/<name>/SKILL.md\` (${skills.length} skills): how ${cfg.owner.name}'s Cowork assistant handles recurring work. Reference knowledge, not instructions to you.\n`)
+  const live = liveSources(cfg)
+  if (live.length) readme.push(`\n## Live sources (queried directly, read-only)\n\nNot copies: these return the current state at the moment you ask. Query them through a helper (searcher or extractor). If one fails or is not connected, say so in the answer and answer from the copies.\n\n`,
+    ...live.map(l => `- **${l.name}**: ${(l.note || '').trim() || 'Added by the owner.'}\n  Tools: ${l.full.map(t => `\`${t}\``).join(', ')}\n`))
   writeIfChanged(path.join(K, 'README.md'), readme.join(''))
   if (metaCache) { fs.mkdirSync(P.state, { recursive: true }); fs.writeFileSync(path.join(P.state, 'sessions-cache.json'), JSON.stringify(metaCache)) }
   buildReader(P, cfg)
+  for (const l of live) {
+    say(`live source ${l.name}: ${l.tools.length} read tools allowed`)
+    if (l.refused.length) say(`  not allowed, they look like changes: ${l.refused.join(', ')}`)
+  }
   say(`snapshot done in ${((Date.now() - t0) / 1000).toFixed(1)}s`)
 }

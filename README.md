@@ -49,7 +49,8 @@ The reader is Claude Code started in `<home>/reader` in **don't-ask mode**:
 
 - **It reads only that folder.** In don't-ask mode, Claude Code refuses every file read outside its working folder.
 - **It can't change anything.** Tools that write, run commands or browse the web are explicitly denied, and none of the person's claude.ai connectors (Gmail, Drive…) are loaded. Its only outward action is `submit_answer`, which posts the answer in the question's thread. `report_progress` updates the status line.
-- **It reads a copy, not the live data.** Its working folder holds `knowledge/`, a copy rebuilt before every question:
+- **Live sources are opt-in and read-only.** The owner can add services the reader queries directly, such as Jira (see "Live sources" below). Only the read tools named in `config.json` are allowed; every other tool of that service is refused, and tools whose names look like changes (create…, edit…, update…, execute…) are never allowed even if listed.
+- **Otherwise it reads a copy, not the live data.** Its working folder holds `knowledge/`, a copy rebuilt before every question:
   - the instructions and memory of the Cowork projects the owner chose;
   - the owner's past Cowork conversations from those projects, converted to readable text (tool outputs dropped);
   - the projects' folders, plus any further folders the owner adds in `config.json` (for example status reports), with code and docs only. `.git`, secrets, `.env` files, keys, data files and anything over 1 MB are left out;
@@ -63,8 +64,8 @@ The reader is Claude Code started in `<home>/reader` in **don't-ask mode**:
 
 The reader's main model plans the search and writes the answer. Two helpers (Claude Code subagents) do the reading on cheaper models:
 
-- **searcher** finds where something is (which sessions, reports or memory files mention a topic) and returns paths, dates and short quotes;
-- **extractor** reads the files the searcher found, or a long document, and returns only the facts the question needs.
+- **searcher** finds where something is (which sessions, reports or memory files mention a topic, which tickets in a live source) and returns paths, dates and short quotes;
+- **extractor** reads the files the searcher found, a long document, or a ticket from a live source, and returns only the facts the question needs.
 
 The main model reads only the map and index files itself. Defaults in `config.json`:
 
@@ -80,6 +81,7 @@ Use `"model": "opus"` for more careful answers to hard questions; the reading st
 {
   "projects": ["Acme"],
   "use_project_folders": true,
+  "use_project_memory": true,
   "extra_folders": {
     "Acme": [
       "C:\\Users\\alice\\notes",
@@ -98,8 +100,28 @@ Use `"model": "opus"` for more careful answers to hard questions; the reading st
 
 - `projects`: the Cowork projects whose instructions, memory and conversations are copied.
 - `use_project_folders`: also copy the folders attached to those projects in Cowork.
-- `extra_folders`: more folders per project. A plain path copies the whole folder. The object form adds a `name` (the folder's name in the copy), a `note` (written into `knowledge/README.md`, so the reader knows what the folder holds and how to use it), and `include` / `exclude` glob patterns relative to the folder (`*` within a name, `**` across folders). With `include`, only matching files are copied.
+- `use_project_memory`: also copy the projects' Cowork memory. Set `false` when the memory is kept elsewhere (for example a copy of a claude.ai project memory added under `extra_folders`), so the reader does not read an outdated version.
+- `extra_folders`: more folders per project. A plain path copies the whole folder. The object form adds a `name` (the folder's name in the copy), a `note` (written into `knowledge/README.md`, so the reader knows what the folder holds and how to use it), and `include` / `exclude` glob patterns relative to the folder (`*` within a name, `**` across folders). With `include`, only matching files are copied. On Windows a folder inside WSL works as `\\wsl.localhost\<distro>\home\…` (reading across that boundary is slower: a large code folder adds several seconds before each question).
 - `skip_skills`: skills never copied, for example ones about private matters.
+
+## Live sources (for example Jira)
+
+Under `reader.mcp_servers`, each entry is an MCP server the reader queries directly, plus `read_tools` (the only tools it may use) and a `note` (written into `knowledge/README.md`):
+
+```json
+"reader": {
+  "mcp_servers": {
+    "atlassian": {
+      "type": "http",
+      "url": "https://mcp.atlassian.com/v2/mcp",
+      "read_tools": ["getAccessibleAtlassianResources", "getJiraIssue", "searchJiraIssuesUsingJql", "listJiraIssueComments"],
+      "note": "Our Jira: the current status, assignee and comments of each ticket."
+    }
+  }
+}
+```
+
+Then sign the reader in to it once, in a terminal: `node app/bin/cowork-bridge.mjs connect atlassian --home <folder>`. A browser page opens; sign in and approve. The sign-in is kept in the reader's own settings, not yours. Restart the reader (`stop`, `start`) to use it. The reader acts with the signed-in account's access, so it sees what that account sees; the sharing rules still decide what goes into an answer. If the sign-in lapses, answers say the source could not be reached; run `connect` again.
 
 ## How the reader runs
 
@@ -126,6 +148,7 @@ Use `"model": "opus"` for more careful answers to hard questions; the reading st
 ```
 node app/bin/cowork-bridge.mjs doctor   --home <folder>   # check the setup, say what is missing
 node app/bin/cowork-bridge.mjs login    --home <folder>   # one-time Claude sign-in for the reader (browser)
+node app/bin/cowork-bridge.mjs connect <name> --home <folder>   # sign the reader in to a live source, e.g. Jira (browser)
 node app/bin/cowork-bridge.mjs start    --home <folder>   # refresh the copy, start the reader in the background
 node app/bin/cowork-bridge.mjs status   --home <folder>   # up or down, state, rooms, open questions, autostart
 node app/bin/cowork-bridge.mjs stop     --home <folder>

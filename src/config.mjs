@@ -25,11 +25,15 @@ export function homeDir(argv = process.argv) {
   return path.resolve(localPath(h))
 }
 
-// Cowork writes Windows paths (C:\Users\…). When the reader runs inside WSL, map them to /mnt/c/….
+// Cowork writes Windows paths (C:\Users\…). When the reader runs inside WSL, map them to /mnt/c/…,
+// and a Windows path into WSL (\\wsl.localhost\<distro>\home\…) to the Linux path (/home/…).
 export function localPath(p) {
   if (!p) return p
+  if (process.platform !== 'linux') return p
   const m = /^([A-Za-z]):[\\/](.*)$/.exec(p)
-  if (m && process.platform === 'linux') return `/mnt/${m[1].toLowerCase()}/${m[2].replace(/\\/g, '/')}`
+  if (m) return `/mnt/${m[1].toLowerCase()}/${m[2].replace(/\\/g, '/')}`
+  const w = /^[\\/]{2}wsl(?:\.localhost|\$)[\\/][^\\/]+(?:[\\/](.*))?$/i.exec(p)
+  if (w) return `/${(w[1] || '').replace(/\\/g, '/')}`
   return p
 }
 
@@ -52,8 +56,9 @@ export const DEFAULTS = {
   projects: [],
   extra_folders: {},
   use_project_folders: true,
+  use_project_memory: true,
   skip_skills: [],
-  reader: { model: 'sonnet', searcher_model: 'haiku', extractor_model: 'sonnet' },
+  reader: { model: 'sonnet', searcher_model: 'haiku', extractor_model: 'sonnet', mcp_servers: {} },
   limits: { max_attachment_chars: 150000, refresh_before_question: true },
 }
 
